@@ -40,12 +40,21 @@ def writer(content, args):
         )
 
         responses = []
+        finish_reason = None
         for chunk in completion:
-          if chunk.choices[0].delta.content is not None:
-            responses.append(chunk.choices[0].delta.content)
+            # Some endpoints send a final chunk with no choices (e.g. carrying usage stats)
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            if choice.delta.content is not None:
+                responses.append(choice.delta.content)
+            if choice.finish_reason is not None:
+                finish_reason = choice.finish_reason
         response = "".join(responses)
 
-        return response, content
+        # "length" means the reply hit max_tokens; with thinking enabled the hidden reasoning
+        # counts toward that budget, so the visible answer may be cut short or even empty
+        return response, finish_reason, content
 
     except Exception as e:
         print(f"error: {e}")
@@ -55,7 +64,10 @@ def process(id_query_map, out_file, args):
     records = load_existing_output(out_file)
     done_indices = {record["index"] for record in records}
     cnt = len(records)
-    contents, input_cnt = load_file(id_query_map)
+    contents, _ = load_file(id_query_map)
+    if args.limit:
+        contents = sorted(contents, key=lambda c: c["index"])[:args.limit]
+    input_cnt = len(contents)
     pending = [content for content in contents if content["index"] not in done_indices]
     if done_indices:
         print(f"Resuming: {input_cnt - len(pending)}/{input_cnt} already completed in {out_file}")
@@ -69,7 +81,7 @@ def process(id_query_map, out_file, args):
         with tqdm(total=input_cnt, initial=input_cnt - len(pending), desc=f"Processing {os.path.basename(id_query_map)}") as pbar:
             for future in concurrent.futures.as_completed(future_to_index):
                 try:
-                    response, content = future.result()
+                    response, finish_reason, content = future.result()
                 except Exception:
                     # writer() already printed the error; leave it unsaved so a re-run retries it
                     failed.append(future_to_index[future])
@@ -78,7 +90,9 @@ def process(id_query_map, out_file, args):
 
                 if response is not None:
                     # Persist each response immediately so an interrupted run can resume from here
-                    save_output([{"index": content["index"], "response": response}], out_file)
+                    if finish_reason != "stop" or not response.strip():
+                        print(f"Index {content['index']}: finish_reason={finish_reason}, {len(response)} chars saved")
+                    save_output([{"index": content["index"], "response": response, "finish_reason": finish_reason}], out_file)
                     cnt += 1
                 else:
                     failed.append(content["index"])
@@ -108,6 +122,7 @@ if __name__ == "__main__":
     parser.add_argument("--api_key", type=str, default=None, help="API key (default: $JUDGE_KEY, then judge_key in env.yaml)")
     parser.add_argument("--max_tokens", type=int, default=16384, help="Maximum number of tokens to generate")
     parser.add_argument("--num_workers", type=int, default=32, help="Number of concurrent generation requests")
+    parser.add_argument("--limit", type=int, default=None, help="Only generate for the first N queries (by index), e.g. for a smoke test")
 
     args = parser.parse_args()
 
