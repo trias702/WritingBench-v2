@@ -206,14 +206,53 @@ Every query has exactly 5 criteria and each is judged in exactly 2 orders. **Sco
 
 ## Results
 
-Baseline: **GLM-5.3**. Judge: **Claude Sonnet 4.6**. All 1,000 queries.
+Baseline: **GLM-5.3**. Judge: **Claude Sonnet 4.6**. Every model was scored on all 1,000 queries, with responses generated on the NVIDIA inference API using the step 1 settings.
 
-| Model | Score | 95% CI | Win% | Tie% | Loss% | Consistency% | PositionBias |
-|---|---|---|---|---|---|---|---|
-| GLM-5.3 (baseline) | 50 | — | — | — | — | — | — |
-| GLM-5.3-Flash | 43.9 | 42.7–45.0 | 24.9 | 29.0 | 46.1 | 60.5 | −8.1 |
+| Model | Score | 95% CI | Win% | Tie% | Loss% | Consistency% | PositionBias | Median chars |
+|---|---|---|---|---|---|---|---|---|
+| Nemotron 3 Ultra | **68.0** | 66.5–69.5 | 65.5 | 9.9 | 24.6 | 83.9 | −3.3 | 9,820 |
+| *GLM-5.3 (baseline)* | *50* | | | | | | | *6,639* |
+| GLM-5.3-Flash | **43.9** | 42.7–45.0 | 24.9 | 29.0 | 46.1 | 60.5 | −8.1 | 6,123 |
+| Nemotron 3.5 Super VL | **30.7** | 29.4–32.0 | 16.0 | 16.2 | 67.8 | 76.8 | −5.9 | 6,373 |
+| Gemma 4 31B | **10.0** | 9.1–10.9 | 3.2 | 3.8 | 93.0 | 94.5 | −1.7 | 5,011 |
 
-Claude Sonnet 4.6 favours whichever response it reads **second**, by about 8 points per verdict. In about 40% of (query, criterion) pairs, swapping the order flips the winner. Judging both orders removes this bias from the score, but it makes the benchmark less sensitive: flipped pairs average out to about 50, which pulls scores toward 50. See [Design notes](#design-notes-and-caveats).
+Scores by domain:
+
+| Model | Academic & Eng. | Finance & Business | Politics & Law | Literature & Arts | Education | Advertising & Marketing |
+|---|---|---|---|---|---|---|
+| Nemotron 3 Ultra | 71.8 | 79.0 | 68.6 | 46.8 | 71.2 | 71.7 |
+| GLM-5.3-Flash | 42.3 | 45.2 | 45.6 | 39.3 | 43.8 | 47.4 |
+| Nemotron 3.5 Super VL | 34.4 | 32.0 | 30.6 | 18.7 | 33.4 | 38.5 |
+| Gemma 4 31B | 8.4 | 9.0 | 10.7 | 4.9 | 12.2 | 18.1 |
+
+Scores by requirement:
+
+| Model | style_R | style_C | format_R | format_C | length_R | length_C |
+|---|---|---|---|---|---|---|
+| Nemotron 3 Ultra | 65.1 | 54.9 | 67.1 | 52.3 | 60.5 | **35.0** |
+| GLM-5.3-Flash | 44.7 | 45.1 | 44.0 | 45.8 | 45.6 | 47.6 |
+| Nemotron 3.5 Super VL | 30.9 | 28.7 | 30.2 | 36.3 | 32.5 | 39.7 |
+| Gemma 4 31B | 11.8 | 10.8 | 10.3 | 10.4 | 14.5 | 16.6 |
+
+What the results show:
+
+- **v2 separates models that v1 could not.** In v1, the same judge family placed Nemotron 3 Ultra and GLM-5.3 within 0.1 points of each other (8.58 vs 8.50 out of 10). In v2 they are 18 points apart, with a 95% interval of about ±1.5. The ordering is the same as v1 (Ultra > GLM-5.3 > Nemotron Super > Gemma), but the gaps are now far larger than the noise.
+- **Every domain except one favours Ultra.** It beats GLM-5.3 by 19–29 points in five domains but is slightly behind in Literature & Arts (46.8). Literature & Arts is the weakest domain for every model against GLM-5.3.
+- **Ultra loses on length requirements.** Its `length_C` is 35.0: on the criteria that check length constraints, such as word limits, it does worse than GLM-5.3 because it writes too much. Its median response is 48% longer than the baseline's, and 49 of its responses hit the 16,384-token limit.
+- **Gemma 4 31B's 10.0 is not an artifact.** Its responses are complete and clean: 999 of 1,000 finished normally, with no leaked reasoning. Query 782 doesn't fit in its 32k context window and counts as a loss. It loses 93% of comparisons, and the judge is consistent about it (94.5%).
+
+**Length bias.** Across all four models, a query scores about **+11 points every time the candidate's response is twice as long as the baseline's** (+8 for Gemma). Fitting each model's query scores against log₂(candidate length ÷ baseline length) and reading off the fit at equal length gives:
+
+| Model | Score | Predicted at equal length |
+|---|---|---|
+| Nemotron 3 Ultra | 68.0 | 62.8 |
+| GLM-5.3-Flash | 43.9 | 45.2 |
+| Nemotron 3.5 Super VL | 30.7 | 31.4 |
+| Gemma 4 31B | 10.0 | 13.6 |
+
+The ranking does not change, and Ultra still clearly beats GLM-5.3 at equal length. This simple fit can't separate a judge's preference for length from longer answers genuinely being more thorough, so treat the equal-length column as a sensitivity check, not a corrected score.
+
+**Position bias.** Claude Sonnet 4.6 favours whichever response it reads **second** (PositionBias is negative for every model). The order-consistency rate depends on how close the two models are: 60.5% for GLM-5.3-Flash, the closest to the baseline, and 94.5% for Gemma, the furthest. Judging both orders removes the bias from the score. See [Design notes](#design-notes-and-caveats).
 
 ## Running the benchmark
 
