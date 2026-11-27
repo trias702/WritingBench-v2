@@ -1,0 +1,18 @@
+[project]
+name = "writingbench-v2"
+version = "0.1.0"
+description = "WritingBench v2: pairwise (candidate vs. baseline) LLM-judged writing benchmark."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=1.0",        # generate_response.py
+    "requests>=2.31",     # judge.py
+    "tqdm>=4.66",         # progress bars
+    "numpy>=1.26",        # calculate_scores.py (bootstrap)
+    "pandas>=2.0",        # calculate_scores.py
+    "openpyxl>=3.1",      # calculate_scores.py (Excel output)
+]
+
+[tool.uv]
+# This repo is a set of scripts, not an installable package
+package = false
