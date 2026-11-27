@@ -3,7 +3,9 @@ __pycache__/
 *.tmp
 
 # Generated outputs
-responses/
+# Model responses are not tracked, except the baseline: every score is relative to that exact file
+responses/*
+!responses/glm_5.3.jsonl
 judgments/
 *.xlsx
 

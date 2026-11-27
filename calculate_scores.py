@@ -5,6 +5,11 @@ Each judgment's candidate_score is 1.0 (strong win), 0.75 (win), 0.5 (tie), 0.25
 0.0 (strong loss). A criterion's score is the mean of its two orders, a query's score is the
 mean of its criteria, and the headline Score is the mean over queries x 100, so 50 means
 "on par with the baseline". The 95% interval is a percentile bootstrap over queries.
+
+LengthAdjusted is a sensitivity check for length bias: a least-squares line is fitted through
+the query scores against log2(candidate chars / baseline chars), and its value at equal length
+(log ratio 0) is reported x 100, with its own bootstrap interval. LengthSlope is the fitted change
+in score points per doubling of the candidate's length relative to the baseline's.
 """
 import argparse
 import glob
@@ -49,7 +54,7 @@ def read_judgment_file(path):
     Reduces one judgments file to per-query and per-criterion scores plus judge diagnostics.
     """
     records = load_jsonl(path)
-    query_scores, criterion_scores = {}, {}
+    query_scores, criterion_scores, log_length_ratios = {}, {}, {}
     combined, cand_first, base_first, consistent = [], [], [], []
     for record in records:
         per_criterion = {}
@@ -63,12 +68,17 @@ def read_judgment_file(path):
             consistent.append(len({np.sign(s - 0.5) for s in scores}) == 1)
         criterion_scores[record["index"]] = per_criterion
         query_scores[record["index"]] = sum(per_criterion.values()) / len(per_criterion)
+        # The length ratio is undefined when either response is empty; such queries are left
+        # out of the length fit (they still count fully in Score)
+        if record["candidate_chars"] > 0 and record["baseline_chars"] > 0:
+            log_length_ratios[record["index"]] = np.log2(record["candidate_chars"] / record["baseline_chars"])
 
     combined = np.array(combined)
     return {
         "records": records,
         "query_scores": query_scores,
         "criterion_scores": criterion_scores,
+        "log_length_ratios": log_length_ratios,
         "win": float(np.mean(combined > 0.5)),
         "tie": float(np.mean(combined == 0.5)),
         "loss": float(np.mean(combined < 0.5)),
@@ -89,6 +99,35 @@ def bootstrap_ci(values, n_bootstrap, seed, alpha=0.05):
     rng = np.random.default_rng(seed)
     means = rng.choice(values, size=(n_bootstrap, len(values)), replace=True).mean(axis=1)
     return np.quantile(means, alpha / 2), np.quantile(means, 1 - alpha / 2)
+
+
+def length_fit(scores, log_ratios):
+    """
+    Least-squares line score = a + b * log2(length ratio). Returns (a, b): a is the predicted
+    score at equal length, b the change per doubling of relative length. If every ratio is the
+    same (e.g. a model compared with itself) the slope is undefined and a is the plain mean.
+    """
+    scores, log_ratios = np.asarray(scores), np.asarray(log_ratios)
+    if len(scores) < 3 or np.ptp(log_ratios) == 0:
+        return float(np.mean(scores)), float("nan")
+    b, a = np.polyfit(log_ratios, scores, 1)
+    return float(a), float(b)
+
+
+def length_adjusted(query_scores, log_length_ratios, n_bootstrap, seed, alpha=0.05):
+    """
+    Length-adjusted score, its percentile bootstrap interval (resampling queries) and the slope.
+    """
+    indices = [i for i in query_scores if i in log_length_ratios]
+    scores = np.array([query_scores[i] for i in indices])
+    log_ratios = np.array([log_length_ratios[i] for i in indices])
+    a, b = length_fit(scores, log_ratios)
+    rng = np.random.default_rng(seed)
+    boot = []
+    for _ in range(n_bootstrap):
+        sample = rng.integers(0, len(scores), len(scores))
+        boot.append(length_fit(scores[sample], log_ratios[sample])[0])
+    return a, float(np.quantile(boot, alpha / 2)), float(np.quantile(boot, 1 - alpha / 2)), b
 
 
 def mean_or_none(values):
@@ -125,6 +164,7 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
         query_scores = data["query_scores"]
         values = list(query_scores.values())
         ci_low, ci_high = bootstrap_ci(values, n_bootstrap, seed)
+        la, la_low, la_high, la_slope = length_adjusted(query_scores, data["log_length_ratios"], n_bootstrap, seed)
 
         row = {
             "Model": single_value(records, "candidate", path),
@@ -137,6 +177,10 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
             "Win%": 100 * data["win"],
             "Tie%": 100 * data["tie"],
             "Loss%": 100 * data["loss"],
+            "LengthAdjusted": 100 * la,
+            "LA_CI_low": 100 * la_low,
+            "LA_CI_high": 100 * la_high,
+            "LengthSlope": 100 * la_slope,
             "Consistency%": 100 * data["consistency"],
             "PositionBias": 100 * data["position_bias"],
             "CandidateMedianChars": data["candidate_chars"],
@@ -187,7 +231,7 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
     df = pd.DataFrame(rows).sort_values("Score", ascending=False).reset_index(drop=True)
     df.to_excel(output_excel, index=False)
 
-    summary_cols = ["Model", "Score", "CI_low", "CI_high", "Queries", "Win%", "Tie%", "Loss%", "Consistency%", "PositionBias"]
+    summary_cols = ["Model", "Score", "CI_low", "CI_high", "LengthAdjusted", "LA_CI_low", "LA_CI_high", "LengthSlope", "Queries", "Win%", "Tie%", "Loss%", "Consistency%", "PositionBias"]
     print(f"Baseline: {', '.join(sorted(baselines))}  |  Judge: {', '.join(sorted(judges))}")
     print(df[summary_cols].to_string(index=False, float_format=lambda x: f"{x:.1f}"))
     print(f"Wrote {output_excel}")

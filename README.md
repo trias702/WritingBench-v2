@@ -196,6 +196,9 @@ Every query has exactly 5 criteria and each is judged in exactly 2 orders. **Sco
 | `Win%` / `Tie%` / `Loss%` | Share of the (query, criterion) pairs where $s_{q,c}$ is above, equal to or below 0.5 |
 | `Consistency%` | Share of (query, criterion) pairs where both orders point the same way: both candidate wins, both ties, or both baseline wins |
 | `PositionBias` | 100 × ½ × (mean score in `candidate_first` − mean score in `baseline_first`). This is how many points the judge shifts toward **Response A**, the one shown first. It is negative when the judge favours Response B. It is a diagnostic only, since the bias already cancels out of Score |
+| `LengthAdjusted` | A sensitivity check for length bias. A least-squares line is fitted through the query scores $S_q$ against $\log_2(\text{candidate chars} / \text{baseline chars})$, and this column is the line's value at equal length (log ratio 0), × 100. Queries where either response is empty are left out of the fit, but they still count fully in Score |
+| `LA_CI_low`, `LA_CI_high` | 95% percentile bootstrap interval for LengthAdjusted, resampling queries and refitting the line each time |
+| `LengthSlope` | The fitted line's slope: how many score points a query gains each time the candidate's response is twice as long as the baseline's |
 | `CandidateMedianChars`, `BaselineMedianChars` | Median response length in characters, after removing reasoning traces. Useful for spotting length bias |
 | `style_R`, `format_R`, `length_R` | 100 × mean of $S_q$ over the queries in that requirement's `*_subset.jsonl` |
 | `style_C`, `format_C`, `length_C` | 100 × mean of $s_{q,c}$ over only the criteria listed in that requirement's `*_subset_C.jsonl`, i.e. the criteria that specifically target the requirement |
@@ -208,13 +211,15 @@ Every query has exactly 5 criteria and each is judged in exactly 2 orders. **Sco
 
 Baseline: **GLM-5.3**. Judge: **Claude Sonnet 4.6**. Every model was scored on all 1,000 queries, with responses generated on the NVIDIA inference API using the step 1 settings.
 
-| Model | Score | 95% CI | Win% | Tie% | Loss% | Consistency% | PositionBias | Median chars |
-|---|---|---|---|---|---|---|---|---|
-| Nemotron 3 Ultra | **68.0** | 66.5–69.5 | 65.5 | 9.9 | 24.6 | 83.9 | −3.3 | 9,820 |
-| *GLM-5.3 (baseline)* | *50* | | | | | | | *6,639* |
-| GLM-5.3-Flash | **43.9** | 42.7–45.0 | 24.9 | 29.0 | 46.1 | 60.5 | −8.1 | 6,123 |
-| Nemotron 3.5 Super VL | **30.7** | 29.4–32.0 | 16.0 | 16.2 | 67.8 | 76.8 | −5.9 | 6,373 |
-| Gemma 4 31B | **10.0** | 9.1–10.9 | 3.2 | 3.8 | 93.0 | 94.5 | −1.7 | 5,011 |
+| Model | Score | 95% CI | Length-adjusted | 95% CI | Slope | Win% | Tie% | Loss% | Consistency% | PositionBias | Median chars |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Nemotron 3 Ultra | **68.0** | 66.5–69.5 | 62.8 | 61.0–64.6 | +10.8 | 65.5 | 9.9 | 24.6 | 83.9 | −3.3 | 9,820 |
+| *GLM-5.3 (baseline)* | *50* | | *50* | | | | | | | | *6,639* |
+| GLM-5.3-Flash | **43.9** | 42.7–45.0 | 45.2 | 44.1–46.3 | +11.4 | 24.9 | 29.0 | 46.1 | 60.5 | −8.1 | 6,123 |
+| Nemotron 3.5 Super VL | **30.7** | 29.4–32.0 | 31.4 | 30.2–32.8 | +11.1 | 16.0 | 16.2 | 67.8 | 76.8 | −5.9 | 6,373 |
+| Gemma 4 31B | **10.0** | 9.1–10.9 | 13.6 | 12.5–14.7 | +8.0 | 3.2 | 3.8 | 93.0 | 94.5 | −1.7 | 5,011 |
+
+"Length-adjusted" is the predicted score if the candidate's responses were the same length as the baseline's. "Slope" is the points gained per doubling of relative length. Both are explained below.
 
 Scores by domain:
 
@@ -241,16 +246,7 @@ What the results show:
 - **Ultra loses on length requirements.** Its `length_C` is 35.0: on the criteria that check length constraints, such as word limits, it does worse than GLM-5.3 because it writes too much. Its median response is 48% longer than the baseline's, and 49 of its responses hit the 16,384-token limit.
 - **Gemma 4 31B's 10.0 is not an artifact.** Its responses are complete and clean: 999 of 1,000 finished normally, with no leaked reasoning. Query 782 doesn't fit in its 32k context window and counts as a loss. It loses 93% of comparisons, and the judge is consistent about it (94.5%).
 
-**Length bias.** Across all four models, a query scores about **+11 points every time the candidate's response is twice as long as the baseline's** (+8 for Gemma). Fitting each model's query scores against log₂(candidate length ÷ baseline length) and reading off the fit at equal length gives:
-
-| Model | Score | Predicted at equal length |
-|---|---|---|
-| Nemotron 3 Ultra | 68.0 | 62.8 |
-| GLM-5.3-Flash | 43.9 | 45.2 |
-| Nemotron 3.5 Super VL | 30.7 | 31.4 |
-| Gemma 4 31B | 10.0 | 13.6 |
-
-The ranking does not change, and Ultra still clearly beats GLM-5.3 at equal length. This simple fit can't separate a judge's preference for length from longer answers genuinely being more thorough, so treat the equal-length column as a sensitivity check, not a corrected score.
+**Length bias.** Across all four models, a query scores about **+11 points every time the candidate's response is twice as long as the baseline's** (`LengthSlope`; +8 for Gemma). The length-adjusted score removes this trend. It lowers Nemotron 3 Ultra, the longest writer, from 68.0 to 62.8, and slightly raises the models that write shorter answers than the baseline. The ranking does not change, and Ultra still clearly beats GLM-5.3 at equal length: its interval is 61.0–64.6. The fit can't separate a judge's preference for length from longer answers genuinely being more thorough, so `LengthAdjusted` is a sensitivity check alongside Score, not a replacement for it.
 
 **Position bias.** Claude Sonnet 4.6 favours whichever response it reads **second** (PositionBias is negative for every model). The order-consistency rate depends on how close the two models are: 60.5% for GLM-5.3-Flash, the closest to the baseline, and 94.5% for Gemma, the furthest. Judging both orders removes the bias from the score. See [Design notes](#design-notes-and-caveats).
 
@@ -264,7 +260,7 @@ The ranking does not change, and Ultra still clearly beats GLM-5.3 at equal leng
    judge_key: <your key>
    ```
    Both scripts look for a key in this order: the `--judge_api_key` or `--api_key` flag, then the `$JUDGE_KEY` environment variable, then `judge_key` in `env.yaml`.
-3. Make sure the baseline responses are at `responses/glm_5.3.jsonl`. `responses/` is git-ignored. Every published score is relative to **this exact file**. Regenerating the baseline at temperature 1.0 would give different responses and so a different reference, so copy the file rather than regenerating it.
+3. The baseline responses are included in the repository at `responses/glm_5.3.jsonl`. Every published score is relative to **this exact file**. Regenerating the baseline at temperature 1.0 would give different responses and so a different reference, so never regenerate or edit it. All other files in `responses/` are git-ignored.
 
 ### The standard run: a model on the NVIDIA inference API, judged by Claude
 
@@ -431,7 +427,7 @@ The judge's full reasoning for every verdict is kept, so you can always check wh
 
 - **Choosing the baseline.** A weak baseline makes every model score near 100, and the benchmark saturates again. The baseline should be strong enough that good models land roughly between 40 and 60. GLM-5.3 is the current baseline. It is stronger than the alternative considered, GLM-5.3-Flash (which scores 43.9 against it), so models better than Flash still have room above 50. Avoid a baseline from the same family as the judge, because LLM judges tend to favour their own family's writing.
 - **Position bias and sensitivity.** Judging both orders removes position bias from the score but not the noise it causes. With Claude Sonnet 4.6, about 40% of (query, criterion) pairs flip when the order is swapped, and those pairs average out to about 50. They carry almost no information and pull every score toward 50. For GLM-5.3-Flash, the gap from 50 is 6.1 points over all pairs but 9.7 points over the pairs where both orders agreed. Rankings are unaffected; with 1,000 queries the 95% interval is about ±1 point, so gaps of 2–3 points are still clearly resolved. The prompt was frozen rather than tuned for this, because any change would mean re-judging every model.
-- **Length bias.** Pairwise judges are known to prefer longer answers. The prompt explicitly tells the judge not to reward length for its own sake, and the median lengths are reported for every run so you can check. A length-adjusted score, as in AlpacaEval's length-controlled win rate, could be added later from the recorded lengths.
+- **Length bias.** Pairwise judges are known to prefer longer answers. The prompt explicitly tells the judge not to reward length for its own sake, and the median lengths are reported for every run so you can check. `LengthAdjusted` and `LengthSlope` measure how much length is driving each score. They are similar in spirit to AlpacaEval's length-controlled win rate, but use a simpler per-model fit.
 - **Judge noise.** The judge samples at temperature 1.0 and judges each (criterion, order) once. Rely on the confidence interval, not the decimal places of Score. Subdomain scores rest on about 10 queries each and should be read as hints.
 - **Comparability.** A score is defined by four things: the queries and criteria, the baseline responses file, the judge model, and the judging prompt. Change any of them and scores are no longer comparable with earlier results.
 
@@ -445,7 +441,7 @@ judge.py               judge client: endpoint handling, retries, preflight check
 prompt.py              the (frozen) pairwise judging prompt
 common.py              JSONL I/O with crash-safe resume, API key lookup, URL handling, reasoning-trace removal
 benchmark_query/       queries, criteria and requirement subsets from WritingBench v1 (unchanged)
-responses/             model responses (git-ignored)
+responses/             model responses (git-ignored, except the baseline glm_5.3.jsonl)
 judgments/             judge outputs (git-ignored)
 env.yaml               your API key (git-ignored; create it yourself)
 ```
