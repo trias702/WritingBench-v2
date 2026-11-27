@@ -5,7 +5,7 @@ from tqdm import tqdm
 from openai import OpenAI
 import concurrent.futures
 
-from common import load_existing_output, resolve_api_key, rewrite_output, save_output
+from common import load_existing_output, normalize_base_url, resolve_api_key, rewrite_output, save_output
 
 
 def load_file(file_name):
@@ -24,8 +24,9 @@ def load_file(file_name):
 def writer(content, args):
     try:
         client = OpenAI(
-            base_url=args.base_url,
-            api_key=resolve_api_key(args.api_key),
+            base_url=normalize_base_url(args.base_url),
+            # The OpenAI client refuses to start without a key; servers without auth accept any value
+            api_key=resolve_api_key(args.api_key) or "EMPTY",
         )
 
         completion = client.chat.completions.create(
@@ -34,7 +35,9 @@ def writer(content, args):
             temperature=1.0,
             top_p=0.95,
             max_tokens=args.max_tokens,
-            extra_body={"chat_template_kwargs": {"enable_thinking": True}},
+            # Turns on thinking for chat templates that support it (vLLM, SGLang, NVIDIA API);
+            # --no_chat_template_kwargs omits it for servers that reject unknown parameters
+            extra_body=None if args.no_chat_template_kwargs else {"chat_template_kwargs": {"enable_thinking": True}},
             stream=True,
             timeout=120,
         )
@@ -118,11 +121,12 @@ if __name__ == "__main__":
     parser.add_argument("--query_file", type=str, default="./benchmark_query/benchmark_all.jsonl", help="Path to the query file.")
     parser.add_argument("--output_file", type=str, required=True, help="Path to the output file.")
     parser.add_argument("--model", type=str, required=True, help="Model name as the endpoint expects it")
-    parser.add_argument("--base_url", type=str, default="https://inference-api.nvidia.com", help="OpenAI-compatible endpoint to generate from")
-    parser.add_argument("--api_key", type=str, default=None, help="API key (default: $JUDGE_KEY, then judge_key in env.yaml)")
+    parser.add_argument("--base_url", type=str, default="https://inference-api.nvidia.com/v1", help="OpenAI-compatible endpoint: host:port, a base URL such as http://host:8000/v1, or a full /chat/completions URL")
+    parser.add_argument("--api_key", type=str, default=None, help="API key (default: $JUDGE_KEY, then judge_key in env.yaml, else a placeholder for servers without auth)")
     parser.add_argument("--max_tokens", type=int, default=16384, help="Maximum number of tokens to generate")
     parser.add_argument("--num_workers", type=int, default=32, help="Number of concurrent generation requests")
     parser.add_argument("--limit", type=int, default=None, help="Only generate for the first N queries (by index), e.g. for a smoke test")
+    parser.add_argument("--no_chat_template_kwargs", action="store_true", help="Do not send chat_template_kwargs={enable_thinking: true} (for servers that reject it)")
 
     args = parser.parse_args()
 

@@ -110,3 +110,23 @@ def resolve_api_key(explicit=None, env_var="JUDGE_KEY", file_key="judge_key"):
     if os.getenv(env_var):
         return os.getenv(env_var)
     return load_env_file().get(file_key)
+
+
+def normalize_base_url(url):
+    """
+    Turns whatever the user passed into an OpenAI-style base URL (the part before
+    /chat/completions). Accepts:
+      host:port                         -> http://host:port/v1
+      http://host:port                  -> http://host:port/v1
+      https://api.example.com/v1        -> unchanged
+      .../v1/chat/completions           -> .../v1
+    """
+    from urllib.parse import urlsplit
+    url = url.strip().rstrip("/")
+    if "://" not in url:
+        url = "http://" + url
+    if url.endswith("/chat/completions"):
+        url = url[:-len("/chat/completions")]
+    if urlsplit(url).path in ("", "/"):
+        url += "/v1"
+    return url
