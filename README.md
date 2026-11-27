@@ -75,6 +75,13 @@ Generation settings, which are the same for the baseline and every candidate:
 
 Each saved response records the API's `finish_reason`. A response that hits `max_tokens` (`finish_reason: "length"`) is **kept as-is**, even if it's cut short or empty. Running out of budget counts as the model's own behaviour under the benchmark's rules, and an empty response simply loses its comparisons. The script prints a line for every such response so you can count them.
 
+**Models with small context windows.** The query and the reply must fit in the model's context window together. If a request is rejected because prompt + 16,384 output tokens is too long, the script follows WritingBench's rule ("16k output tokens, or the maximum allowed if less"):
+1. It reads the context length from the server's error message. Use `--context_window N` if the server doesn't state it.
+2. It measures the exact prompt size with a 1-token request.
+3. It retries with `max_tokens = context length − prompt tokens − 64`. The record stores the reduced budget as `"max_tokens"`.
+
+If the query alone doesn't fit, or would leave fewer than 256 output tokens, the response is saved as **empty** with `finish_reason: "context_window_exceeded"` and loses its comparisons. Queries are never dropped, so every model is always scored on all 1,000. For example, Gemma 4 31B on the NVIDIA API has a 32,768-token window. Four of its queries ran with budgets of 12,430–16,055 tokens, and query 782, a roughly 35,000-token Chinese document, doesn't fit at all.
+
 ### Step 2: Pairwise judging
 
 Before judging, any reasoning trace is removed from both responses: everything up to and including the first `</think>` is dropped, and surrounding whitespace is trimmed. Only the final answer is judged.
@@ -323,6 +330,7 @@ The baseline's responses must have been generated with the step 1 settings. Scor
 | `--num_workers` | 32 | Concurrent requests |
 | `--limit` | all | Only the first N queries by index |
 | `--no_chat_template_kwargs` | off | Don't send `enable_thinking` |
+| `--context_window` | read from the server's error | Model context length; only needed if the server's overflow error doesn't state it |
 
 `evaluate_pairwise.py`
 
@@ -360,7 +368,7 @@ The baseline's responses must have been generated with the step 1 settings. Scor
 {"index": 1, "response": "…", "finish_reason": "stop"}
 ```
 
-Only `index` and `response` are required. Responses produced by other tools work as long as they follow this format.
+`finish_reason` is `stop`, `length` (hit `max_tokens`) or `context_window_exceeded` (the query doesn't fit in the model's context window). A `"max_tokens"` field appears only when the output budget was reduced to fit the context window. Only `index` and `response` are required. Responses produced by other tools work as long as they follow this format.
 
 **Judgments** (`judgments/<model>.jsonl`), one line per query:
 
