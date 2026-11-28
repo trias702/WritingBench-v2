@@ -10,6 +10,10 @@ LengthAdjusted is a sensitivity check for length bias: a least-squares line is f
 the query scores against log2(candidate chars / baseline chars), and its value at equal length
 (log ratio 0) is reported x 100, with its own bootstrap interval. LengthSlope is the fitted change
 in score points per doubling of the candidate's length relative to the baseline's.
+
+Win/tie/loss rates are reported at two levels. Crit* counts the (query, criterion) pairs whose
+two-order score is above, at or below 0.5; Resp* counts whole responses, i.e. queries whose
+score (mean over that query's criteria) is above, at or below 0.5.
 """
 import argparse
 import glob
@@ -33,6 +37,18 @@ DOMAIN1_ORDER = [
 REQUIREMENT_DIMENSION = ["style", "format", "length"]
 
 CANDIDATE_FIRST = "candidate_first"
+
+# Scores are exact multiples of 1/40, but compare with a tolerance anyway
+TIE_TOLERANCE = 1e-9
+
+
+def win_tie_loss(scores):
+    """
+    Shares of scores above, at and below 0.5 (the candidate wins, ties, loses).
+    """
+    scores = np.asarray(scores)
+    tie = np.abs(scores - 0.5) <= TIE_TOLERANCE
+    return float(np.mean(scores > 0.5 + TIE_TOLERANCE)), float(np.mean(tie)), float(np.mean(scores < 0.5 - TIE_TOLERANCE))
 
 
 def read_requirement_files(requirement_dir):
@@ -73,15 +89,19 @@ def read_judgment_file(path):
         if record["candidate_chars"] > 0 and record["baseline_chars"] > 0:
             log_length_ratios[record["index"]] = np.log2(record["candidate_chars"] / record["baseline_chars"])
 
-    combined = np.array(combined)
+    crit_win, crit_tie, crit_loss = win_tie_loss(combined)
+    resp_win, resp_tie, resp_loss = win_tie_loss(list(query_scores.values()))
     return {
         "records": records,
         "query_scores": query_scores,
         "criterion_scores": criterion_scores,
         "log_length_ratios": log_length_ratios,
-        "win": float(np.mean(combined > 0.5)),
-        "tie": float(np.mean(combined == 0.5)),
-        "loss": float(np.mean(combined < 0.5)),
+        "crit_win": crit_win,
+        "crit_tie": crit_tie,
+        "crit_loss": crit_loss,
+        "resp_win": resp_win,
+        "resp_tie": resp_tie,
+        "resp_loss": resp_loss,
         "consistency": float(np.mean(consistent)),
         # A judge that favours whatever is shown first inflates candidate_first scores and deflates
         # baseline_first ones by the same amount; half the gap is that shift, in score points
@@ -173,14 +193,17 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
             "Score": 100 * np.mean(values),
             "CI_low": 100 * ci_low,
             "CI_high": 100 * ci_high,
-            "Queries": len(values),
-            "Win%": 100 * data["win"],
-            "Tie%": 100 * data["tie"],
-            "Loss%": 100 * data["loss"],
             "LengthAdjusted": 100 * la,
             "LA_CI_low": 100 * la_low,
             "LA_CI_high": 100 * la_high,
             "LengthSlope": 100 * la_slope,
+            "Queries": len(values),
+            "RespWin%": 100 * data["resp_win"],
+            "RespTie%": 100 * data["resp_tie"],
+            "RespLoss%": 100 * data["resp_loss"],
+            "CritWin%": 100 * data["crit_win"],
+            "CritTie%": 100 * data["crit_tie"],
+            "CritLoss%": 100 * data["crit_loss"],
             "Consistency%": 100 * data["consistency"],
             "PositionBias": 100 * data["position_bias"],
             "CandidateMedianChars": data["candidate_chars"],
@@ -231,7 +254,8 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
     df = pd.DataFrame(rows).sort_values("Score", ascending=False).reset_index(drop=True)
     df.to_excel(output_excel, index=False)
 
-    summary_cols = ["Model", "Score", "CI_low", "CI_high", "LengthAdjusted", "LA_CI_low", "LA_CI_high", "LengthSlope", "Queries", "Win%", "Tie%", "Loss%", "Consistency%", "PositionBias"]
+    summary_cols = ["Model", "Score", "CI_low", "CI_high", "LengthAdjusted", "LA_CI_low", "LA_CI_high", "LengthSlope", "Queries",
+                    "RespWin%", "RespTie%", "RespLoss%", "CritWin%", "CritTie%", "CritLoss%", "Consistency%", "PositionBias"]
     print(f"Baseline: {', '.join(sorted(baselines))}  |  Judge: {', '.join(sorted(judges))}")
     print(df[summary_cols].to_string(index=False, float_format=lambda x: f"{x:.1f}"))
     print(f"Wrote {output_excel}")

@@ -193,7 +193,8 @@ Every query has exactly 5 criteria and each is judged in exactly 2 orders. **Sco
 | `Score` | 100 × mean of $S_q$ over all judged queries |
 | `CI_low`, `CI_high` | 95% bootstrap interval for Score, as above |
 | `Queries` | Number of queries judged. Below 1,000 means a partial run |
-| `Win%` / `Tie%` / `Loss%` | Share of the (query, criterion) pairs where $s_{q,c}$ is above, equal to or below 0.5 |
+| `RespWin%` / `RespTie%` / `RespLoss%` | Response level: share of queries where the response's score $S_q$ is above, equal to or below 0.5, i.e. the share of the candidate's responses that beat, tied or lost to the baseline's, averaged over all 5 criteria |
+| `CritWin%` / `CritTie%` / `CritLoss%` | Criterion level: share of the 5,000 (query, criterion) pairs where $s_{q,c}$ is above, equal to or below 0.5. A criterion is a tie when both orders say `A=B`, or when the two orders disagree by the same amount, e.g. `A>B` both times |
 | `Consistency%` | Share of (query, criterion) pairs where both orders point the same way: both candidate wins, both ties, or both baseline wins |
 | `PositionBias` | 100 × ½ × (mean score in `candidate_first` − mean score in `baseline_first`). This is how many points the judge shifts toward **Response A**, the one shown first. It is negative when the judge favours Response B. It is a diagnostic only, since the bias already cancels out of Score |
 | `LengthAdjusted` | A sensitivity check for length bias. A least-squares line is fitted through the query scores $S_q$ against $\log_2(\text{candidate chars} / \text{baseline chars})$, and this column is the line's value at equal length (log ratio 0), × 100. Queries where either response is empty are left out of the fit, but they still count fully in Score |
@@ -211,15 +212,26 @@ Every query has exactly 5 criteria and each is judged in exactly 2 orders. **Sco
 
 Baseline: **GLM-5.3**. Judge: **Claude Sonnet 4.6**. Every model was scored on all 1,000 queries, with responses generated on the NVIDIA inference API using the step 1 settings.
 
-| Model | Score | 95% CI | Length-adjusted | 95% CI | Slope | Win% | Tie% | Loss% | Consistency% | PositionBias | Median chars |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Nemotron 3 Ultra | **68.0** | 66.5–69.5 | 62.8 | 61.0–64.6 | +10.8 | 65.5 | 9.9 | 24.6 | 83.9 | −3.3 | 9,820 |
-| *GLM-5.3 (baseline)* | *50* | | *50* | | | | | | | | *6,639* |
-| GLM-5.3-Flash | **43.9** | 42.7–45.0 | 45.2 | 44.1–46.3 | +11.4 | 24.9 | 29.0 | 46.1 | 60.5 | −8.1 | 6,123 |
-| Nemotron 3.5 Super VL | **30.7** | 29.4–32.0 | 31.4 | 30.2–32.8 | +11.1 | 16.0 | 16.2 | 67.8 | 76.8 | −5.9 | 6,373 |
-| Gemma 4 31B | **10.0** | 9.1–10.9 | 13.6 | 12.5–14.7 | +8.0 | 3.2 | 3.8 | 93.0 | 94.5 | −1.7 | 5,011 |
+| Model | Score | 95% CI | Length-adjusted | 95% CI | Slope | Consistency% | PositionBias | Median chars |
+|---|---|---|---|---|---|---|---|---|
+| Nemotron 3 Ultra | **68.0** | 66.5–69.5 | 62.8 | 61.0–64.6 | +10.8 | 83.9 | −3.3 | 9,820 |
+| *GLM-5.3 (baseline)* | *50* | | *50* | | | | | *6,639* |
+| GLM-5.3-Flash | **43.9** | 42.7–45.0 | 45.2 | 44.1–46.3 | +11.4 | 60.5 | −8.1 | 6,123 |
+| Nemotron 3.5 Super VL | **30.7** | 29.4–32.0 | 31.4 | 30.2–32.8 | +11.1 | 76.8 | −5.9 | 6,373 |
+| Gemma 4 31B | **10.0** | 9.1–10.9 | 13.6 | 12.5–14.7 | +8.0 | 94.5 | −1.7 | 5,011 |
 
 "Length-adjusted" is the predicted score if the candidate's responses were the same length as the baseline's. "Slope" is the points gained per doubling of relative length. Both are explained below.
+
+Win / tie / loss rates against the baseline, per response (does the response beat GLM-5.3's overall?) and per criterion:
+
+| Model | Responses won | tied | lost | Criteria won | tied | lost |
+|---|---|---|---|---|---|---|
+| Nemotron 3 Ultra | 78.8% | 2.1% | 19.1% | 65.5% | 9.9% | 24.6% |
+| GLM-5.3-Flash | 33.5% | 6.1% | 60.4% | 24.9% | 29.0% | 46.1% |
+| Nemotron 3.5 Super VL | 18.1% | 2.5% | 79.4% | 16.0% | 16.2% | 67.8% |
+| Gemma 4 31B | 1.4% | 0.3% | 98.3% | 3.2% | 3.8% | 93.0% |
+
+Response-level ties are rarer because a tie needs the 5 criteria to average out to exactly 0.5. Win rates count a narrow win the same as a decisive one; Score also reflects the margins.
 
 Scores by domain:
 
