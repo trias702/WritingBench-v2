@@ -24,8 +24,7 @@ def load_file(file_name):
 # === Your code here ===
 
 # A request whose prompt plus max_tokens exceeds the model's context window is retried with
-# max_tokens reduced to what fits (WritingBench rule: 16k output tokens, or the maximum
-# allowed if less). The margin absorbs small differences in how servers count tokens.
+# max_tokens reduced to what fits (the default output budget, or the maximum allowed if less). The margin absorbs small differences in how servers count tokens.
 # A query that does not fit at all (or leaves under MIN_OUTPUT_BUDGET tokens) is recorded as
 # an empty response with finish_reason "context_window_exceeded".
 CONTEXT_ERROR_MARKERS = ("context length", "context window", "contextwindowexceeded")
@@ -194,7 +193,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=str, required=True, help="Model name as the endpoint expects it")
     parser.add_argument("--base_url", type=str, default="https://inference-api.nvidia.com/v1", help="OpenAI-compatible endpoint: host:port, a base URL such as http://host:8000/v1, or a full /chat/completions URL")
     parser.add_argument("--api_key", type=str, default=None, help="API key (default: $JUDGE_KEY, then judge_key in env.yaml, else a placeholder for servers without auth)")
-    parser.add_argument("--max_tokens", type=int, default=16384, help="Maximum number of tokens to generate")
+    parser.add_argument("--max_tokens", type=int, default=32768, help="Maximum number of tokens to generate, including hidden reasoning (benchmark standard: 32768)")
     parser.add_argument("--num_workers", type=int, default=32, help="Number of concurrent generation requests")
     parser.add_argument("--limit", type=int, default=None, help="Only generate for the first N queries (by index), e.g. for a smoke test")
     parser.add_argument("--context_window", type=int, default=None, help="Model context length in tokens. Only needed if the server's context-overflow error does not state it; used to shrink max_tokens for prompts that would not otherwise fit")

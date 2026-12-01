@@ -15,7 +15,7 @@ DEFAULT_JUDGE_URL = "https://inference-api.nvidia.com/v1"
 DEFAULT_KEY_ENV = "JUDGE_KEY"
 
 # Errors that will not go away on retry: bad request, bad key, no access, unknown model/route
-FATAL_STATUS_CODES = {400, 401, 403, 404, 422}
+FATAL_STATUS_CODES = {400, 401, 403, 404, 410, 422}
 
 
 class FatalJudgeError(Exception):

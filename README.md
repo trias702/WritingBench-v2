@@ -69,18 +69,20 @@ Generation settings, which are the same for the baseline and every candidate:
 |---|---|
 | `temperature` | 1.0 |
 | `top_p` | 0.95 |
-| `max_tokens` | 16384. This includes hidden reasoning tokens for thinking models |
+| `max_tokens` | 32768. This includes hidden reasoning tokens for thinking models |
 | `chat_template_kwargs` | `{"enable_thinking": true}`. Ignored by templates that don't use it; can be turned off with `--no_chat_template_kwargs` |
 | Transport | Streaming, 120-second network timeout |
 
 Each saved response records the API's `finish_reason`. A response that hits `max_tokens` (`finish_reason: "length"`) is **kept as-is**, even if it's cut short or empty. Running out of budget counts as the model's own behaviour under the benchmark's rules, and an empty response simply loses its comparisons. The script prints a line for every such response so you can count them.
 
-**Models with small context windows.** The query and the reply must fit in the model's context window together. If a request is rejected because prompt + 16,384 output tokens is too long, the script follows WritingBench's rule ("16k output tokens, or the maximum allowed if less"):
+**Why 32k and not WritingBench's 16k.** v1 capped output at 16,384 tokens. With thinking models that cap counts hidden reasoning too, and some models routinely ran out: Kimi 3.1 Pro hit it on 166 of 1,000 queries, 27 of them with nothing written at all. That measured the reasoning budget more than the writing. v2 therefore uses 32,768. The runs listed under Results were first generated at 16k. Only the responses that hit the 16k cap (`finish_reason: "length"`) were then regenerated at 32k and re-judged, and every other response was kept. Keeping them is sound because `max_tokens` has no effect on sampling until it cuts a reply off, so a reply that finished under 16k is a legitimate 32k reply. One caveat: a regenerated query gets a fresh sample rather than a continuation of the truncated one, so it can come out shorter. The GLM-5.3 baseline responses were not regenerated, since they are the fixed reference (only 1 of them is empty).
+
+**Models with small context windows.** The query and the reply must fit in the model's context window together. If a request is rejected because prompt + 32,768 output tokens is too long, the script follows WritingBench's rule, adapted to the larger budget ("32k output tokens, or the maximum allowed if less"):
 1. It reads the context length from the server's error message. Use `--context_window N` if the server doesn't state it.
 2. It measures the exact prompt size with a 1-token request.
 3. It retries with `max_tokens = context length − prompt tokens − 64`. The record stores the reduced budget as `"max_tokens"`.
 
-If the query alone doesn't fit, or would leave fewer than 256 output tokens, the response is saved as **empty** with `finish_reason: "context_window_exceeded"` and loses its comparisons. Queries are never dropped, so every model is always scored on all 1,000. For example, Gemma 4 31B on the NVIDIA API has a 32,768-token window. Four of its queries ran with budgets of 12,430–16,055 tokens, and query 782, a roughly 35,000-token Chinese document, doesn't fit at all.
+If the query alone doesn't fit, or would leave fewer than 256 output tokens, the response is saved as **empty** with `finish_reason: "context_window_exceeded"` and loses its comparisons. Queries are never dropped, so every model is always scored on all 1,000. For example, Gemma 4 31B on the NVIDIA API has a 32,768-token window, so at the 32k cap every Gemma query runs with a reduced budget. Its listed run was generated at the old 16k cap, where four queries ran with budgets of 12,430–16,055 tokens and none of its replies hit the cap. Query 782, a roughly 35,000-token Chinese document, doesn't fit at all.
 
 ### Step 2: Pairwise judging
 
@@ -210,15 +212,18 @@ Every query has exactly 5 criteria and each is judged in exactly 2 orders. **Sco
 
 ## Results
 
-Baseline: **GLM-5.3**. Judge: **Claude Sonnet 4.6**. Every model was scored on all 1,000 queries, with responses generated on the NVIDIA inference API using the step 1 settings.
+Baseline: **GLM-5.3**. Judge: **Claude Sonnet 4.6**. Every model was scored on all 1,000 queries, with responses generated on the NVIDIA inference API using the step 1 settings (32k output cap; see [Why 32k](#step-1-generating-responses)).
 
 | Model | Score | 95% CI | Length-adjusted | 95% CI | Slope | Consistency% | PositionBias | Median chars |
 |---|---|---|---|---|---|---|---|---|
-| Nemotron 3 Ultra | **68.0** | 66.5–69.5 | 62.8 | 61.0–64.6 | +10.8 | 83.9 | −3.3 | 9,820 |
+| Nemotron 3 Ultra | **68.8** | 67.2–70.2 | 63.2 | 61.4–65.0 | +11.3 | 83.9 | −3.2 | 9,758 |
+| Kimi 3.1 Pro | **50.4** | 49.0–51.9 | 48.8 | 47.4–50.2 | +9.1 | 72.3 | −6.5 | 8,076 |
 | *GLM-5.3 (baseline)* | *50* | | *50* | | | | | *6,639* |
-| GLM-5.3-Flash | **43.9** | 42.7–45.0 | 45.2 | 44.1–46.3 | +11.4 | 60.5 | −8.1 | 6,123 |
-| Nemotron 3.5 Super VL | **30.7** | 29.4–32.0 | 31.4 | 30.2–32.8 | +11.1 | 76.8 | −5.9 | 6,373 |
-| Gemma 4 31B | **10.0** | 9.1–10.9 | 13.6 | 12.5–14.7 | +8.0 | 94.5 | −1.7 | 5,011 |
+| Gemini 4 Argon | **49.4** | 47.8–51.0 | 43.6 | 42.2–45.0 | +21.1 | 75.4 | −5.5 | 7,660 |
+| GLM-5.3-Flash | **43.9** | 42.8–45.1 | 45.2 | 44.2–46.4 | +11.4 | 60.3 | −8.1 | 6,138 |
+| Nemotron 3.5 Super VL | **30.9** | 29.7–32.3 | 31.5 | 30.3–32.8 | +11.1 | 76.6 | −5.9 | 6,458 |
+| GPT 6.2 Sol | **25.6** | 24.4–26.9 | 27.4 | 25.9–28.9 | +5.9 | 83.3 | −4.5 | 5,431 |
+| Gemma 4 31B | **10.0** | 9.1–10.9 | 13.6 | 12.5–14.7 | +8.0 | 94.5 | −1.7 | 5,010 |
 
 "Length-adjusted" is the predicted score if the candidate's responses were the same length as the baseline's. "Slope" is the points gained per doubling of relative length. Both are explained below.
 
@@ -226,9 +231,12 @@ Win / tie / loss rates against the baseline, per response (does the response bea
 
 | Model | Responses won | tied | lost | Criteria won | tied | lost |
 |---|---|---|---|---|---|---|
-| Nemotron 3 Ultra | 78.8% | 2.1% | 19.1% | 65.5% | 9.9% | 24.6% |
-| GLM-5.3-Flash | 33.5% | 6.1% | 60.4% | 24.9% | 29.0% | 46.1% |
-| Nemotron 3.5 Super VL | 18.1% | 2.5% | 79.4% | 16.0% | 16.2% | 67.8% |
+| Nemotron 3 Ultra | 79.5% | 2.2% | 18.3% | 66.2% | 10.0% | 23.8% |
+| Kimi 3.1 Pro | 48.3% | 4.4% | 47.3% | 41.2% | 18.9% | 39.9% |
+| Gemini 4 Argon | 48.0% | 3.8% | 48.2% | 40.1% | 17.1% | 42.8% |
+| GLM-5.3-Flash | 33.7% | 6.1% | 60.2% | 25.0% | 29.0% | 46.0% |
+| Nemotron 3.5 Super VL | 18.2% | 2.4% | 79.4% | 16.1% | 16.3% | 67.6% |
+| GPT 6.2 Sol | 12.4% | 1.9% | 85.7% | 16.3% | 10.3% | 73.4% |
 | Gemma 4 31B | 1.4% | 0.3% | 98.3% | 3.2% | 3.8% | 93.0% |
 
 Response-level ties are rarer because a tie needs the 5 criteria to average out to exactly 0.5. Win rates count a narrow win the same as a decisive one; Score also reflects the margins.
@@ -237,30 +245,41 @@ Scores by domain:
 
 | Model | Academic & Eng. | Finance & Business | Politics & Law | Literature & Arts | Education | Advertising & Marketing |
 |---|---|---|---|---|---|---|
-| Nemotron 3 Ultra | 71.8 | 79.0 | 68.6 | 46.8 | 71.2 | 71.7 |
-| GLM-5.3-Flash | 42.3 | 45.2 | 45.6 | 39.3 | 43.8 | 47.4 |
-| Nemotron 3.5 Super VL | 34.4 | 32.0 | 30.6 | 18.7 | 33.4 | 38.5 |
+| Nemotron 3 Ultra | 73.0 | 80.2 | 69.5 | 47.3 | 71.6 | 71.7 |
+| Kimi 3.1 Pro | 50.4 | 51.7 | 50.3 | 53.0 | 53.9 | 41.8 |
+| Gemini 4 Argon | 51.5 | 51.8 | 51.2 | 41.0 | 51.2 | 50.3 |
+| GLM-5.3-Flash | 42.2 | 45.4 | 45.6 | 39.6 | 43.8 | 47.4 |
+| Nemotron 3.5 Super VL | 34.5 | 32.3 | 30.5 | 19.4 | 33.9 | 38.5 |
+| GPT 6.2 Sol | 23.3 | 26.2 | 25.3 | 30.2 | 28.0 | 20.0 |
 | Gemma 4 31B | 8.4 | 9.0 | 10.7 | 4.9 | 12.2 | 18.1 |
 
 Scores by requirement:
 
 | Model | style_R | style_C | format_R | format_C | length_R | length_C |
 |---|---|---|---|---|---|---|
-| Nemotron 3 Ultra | 65.1 | 54.9 | 67.1 | 52.3 | 60.5 | **35.0** |
-| GLM-5.3-Flash | 44.7 | 45.1 | 44.0 | 45.8 | 45.6 | 47.6 |
-| Nemotron 3.5 Super VL | 30.9 | 28.7 | 30.2 | 36.3 | 32.5 | 39.7 |
+| Nemotron 3 Ultra | 65.5 | 55.1 | 67.7 | 53.4 | 62.2 | 36.5 |
+| Kimi 3.1 Pro | 51.1 | 47.4 | 51.2 | 47.6 | 47.5 | 48.0 |
+| Gemini 4 Argon | 49.1 | 44.4 | 49.4 | 42.1 | 55.0 | 45.1 |
+| GLM-5.3-Flash | 44.9 | 45.2 | 44.1 | 45.9 | 45.5 | 47.5 |
+| Nemotron 3.5 Super VL | 31.1 | 28.6 | 30.4 | 36.5 | 32.9 | 40.6 |
+| GPT 6.2 Sol | 26.7 | 26.2 | 25.7 | 20.5 | 28.0 | 33.1 |
 | Gemma 4 31B | 11.8 | 10.8 | 10.3 | 10.4 | 14.5 | 16.6 |
 
 What the results show:
 
-- **v2 separates models that v1 could not.** In v1, the same judge family placed Nemotron 3 Ultra and GLM-5.3 within 0.1 points of each other (8.58 vs 8.50 out of 10). In v2 they are 18 points apart, with a 95% interval of about ±1.5. The ordering is the same as v1 (Ultra > GLM-5.3 > Nemotron Super > Gemma), but the gaps are now far larger than the noise.
-- **Every domain except one favours Ultra.** It beats GLM-5.3 by 19–29 points in five domains but is slightly behind in Literature & Arts (46.8). Literature & Arts is the weakest domain for every model against GLM-5.3.
-- **Ultra loses on length requirements.** Its `length_C` is 35.0: on the criteria that check length constraints, such as word limits, it does worse than GLM-5.3 because it writes too much. Its median response is 48% longer than the baseline's, and 49 of its responses hit the 16,384-token limit.
+- **v2 separates models that v1 could not.** In v1, the same judge family placed Nemotron 3 Ultra and GLM-5.3 within 0.1 points of each other (8.58 vs 8.50 out of 10). In v2 they are about 19 points apart, with a 95% interval of about ±1.5.
+- **Nemotron 3 Ultra leads clearly.** It wins 79.5% of responses against GLM-5.3 and beats it by 20–30 points in five of six domains. The exception is Literature & Arts (47.3), the hardest domain against GLM-5.3 for most models.
+- **Kimi 3.1 Pro, GLM-5.3 and Gemini 4 Argon are statistically tied.** Kimi's interval (49.0–51.9) and Gemini's (47.8–51.0) both contain 50. They differ in shape, though: Kimi is the only model besides GLM-5.3 itself that is strong in Literature & Arts (53.0), but it is weak in Advertising & Marketing (41.8). Gemini is level everywhere except Literature & Arts (41.0).
+- **Gemini 4 Argon's parity leans on length.** Its `LengthSlope` is +21.1, about twice any other model's, and at equal length it would score 43.6, below Kimi and on a par with GLM-5.3-Flash. Kimi's score barely changes when adjusted for length (48.8).
+- **GPT 6.2 Sol scores low without a truncation problem.** It finished 1,000 of 1,000 responses normally, writes the second-shortest answers, and is weakest on format criteria (`format_C` 20.5). The judge is fairly sure of its verdicts (83.3% consistency).
+- **Ultra loses on length requirements.** Its `length_C` is 36.5: on the criteria that check length constraints, such as word limits, it does worse than GLM-5.3 because it writes too much. Its median response is 47% longer than the baseline's.
 - **Gemma 4 31B's 10.0 is not an artifact.** Its responses are complete and clean: 999 of 1,000 finished normally, with no leaked reasoning. Query 782 doesn't fit in its 32k context window and counts as a loss. It loses 93% of comparisons, and the judge is consistent about it (94.5%).
 
-**Length bias.** Across all four models, a query scores about **+11 points every time the candidate's response is twice as long as the baseline's** (`LengthSlope`; +8 for Gemma). The length-adjusted score removes this trend. It lowers Nemotron 3 Ultra, the longest writer, from 68.0 to 62.8, and slightly raises the models that write shorter answers than the baseline. The ranking does not change, and Ultra still clearly beats GLM-5.3 at equal length: its interval is 61.0–64.6. The fit can't separate a judge's preference for length from longer answers genuinely being more thorough, so `LengthAdjusted` is a sensitivity check alongside Score, not a replacement for it.
+**Effect of the 32k cap.** These runs were first generated at the 16k cap, and the 266 responses that hit it were regenerated at 32k and re-judged. Kimi 3.1 Pro had 166 of them, and its score rose from 45.8 to 50.4. Every other model moved by less than one point (Ultra 68.0 → 68.8). At 32k, 11 responses across all seven models still hit the cap (Kimi 7, Gemini 2, Ultra 1, Flash 1). Other non-normal endings, which are scored as they are: one Gemini response (query 802) was stopped by Google's content filter while quoting *Ulysses*, and Super VL returned one empty response that finished normally.
 
-**Position bias.** Claude Sonnet 4.6 favours whichever response it reads **second** (PositionBias is negative for every model). The order-consistency rate depends on how close the two models are: 60.5% for GLM-5.3-Flash, the closest to the baseline, and 94.5% for Gemma, the furthest. Judging both orders removes the bias from the score. See [Design notes](#design-notes-and-caveats).
+**Length bias.** For most models, a query scores about **+9 to +11 points every time the candidate's response is twice as long as the baseline's** (`LengthSlope`). The exceptions are Gemini (+21.1), GPT 6.2 Sol (+5.9) and Gemma (+8.0). The length-adjusted score removes this trend. It lowers the longer writers, such as Ultra (68.8 → 63.2) and Gemini (49.4 → 43.6), and slightly raises the models that write shorter answers than the baseline. Ultra still clearly beats GLM-5.3 at equal length: its interval is 61.4–65.0. The fit can't separate a judge's preference for length from longer answers genuinely being more thorough, so `LengthAdjusted` is a sensitivity check alongside Score, not a replacement for it.
+
+**Position bias.** Claude Sonnet 4.6 favours whichever response it reads **second** (PositionBias is negative for every model). The order-consistency rate depends on how close the two models are: 60.3% for GLM-5.3-Flash, among the closest to the baseline, and 94.5% for Gemma, the furthest. Judging both orders removes the bias from the score. See [Design notes](#design-notes-and-caveats).
 
 ## Running the benchmark
 
@@ -328,7 +347,7 @@ Notes for your own server:
 - **Model name:** `--model` must be the name your server expects, i.e. what its `/v1/models` lists.
 - **Thinking:** `chat_template_kwargs={"enable_thinking": true}` is sent by default, to match how the baseline was generated. If your server rejects unknown parameters, add `--no_chat_template_kwargs`.
 - **Throughput:** if your server can handle more parallel requests, raise `--num_workers` (default 32).
-- **Sampling settings are part of the benchmark**, so keep them fixed for comparable scores: temperature 1.0, top_p 0.95, `max_tokens` 16384. Only `--max_tokens` is a command-line option. If your model's context window can't fit 16,384 output tokens, lower it and note that next to the result.
+- **Sampling settings are part of the benchmark**, so keep them fixed for comparable scores: temperature 1.0, top_p 0.95, `max_tokens` 32768. Only `--max_tokens` is a command-line option. A model whose context window can't fit 32,768 output tokens needs nothing special: the script reduces the budget per query, as described above.
 
 ### Example: using your own judge
 
@@ -373,7 +392,7 @@ The baseline's responses must have been generated with the step 1 settings. Scor
 | `--base_url` | `https://inference-api.nvidia.com/v1` | Server address, in any form from the table above |
 | `--api_key` | `$JUDGE_KEY`, then `env.yaml`, then a placeholder | API key for the server |
 | `--query_file` | `./benchmark_query/benchmark_all.jsonl` | Queries to answer |
-| `--max_tokens` | 16384 | Maximum output tokens, including hidden reasoning |
+| `--max_tokens` | 32768 | Maximum output tokens, including hidden reasoning |
 | `--num_workers` | 32 | Concurrent requests |
 | `--limit` | all | Only the first N queries by index |
 | `--no_chat_template_kwargs` | off | Don't send `enable_thinking` |
