@@ -4,7 +4,9 @@ WritingBench v2 pairwise judging.
 For every query, each of its 5 criteria is judged twice by the judge model: once with the
 candidate's response shown as Response A and the baseline's as Response B, and once swapped.
 Each judgment is a 5-point verdict (A>>B, A>B, A=B, B>A, B>>A), stored together with the
-candidate's preference score for it (1.0 = strong win ... 0.0 = strong loss).
+candidate's preference score for it (1.0 = strong win ... 0.0 = strong loss). A judgment whose
+judge replies never contained a valid verdict is stored with verdict and candidate_score null;
+calculate_scores.py leaves those criteria out and reports how often it happened.
 calculate_scores.py turns these into the final scores.
 """
 import argparse
@@ -104,7 +106,8 @@ class PairwiseJudge(object):
     def judge(self, query, criterion, response_a, response_b):
         """
         Asks the judge to compare two responses on one criterion. Malformed replies are
-        re-requested up to max_parse_attempts times.
+        re-requested up to max_parse_attempts times; if none of them holds a valid verdict,
+        returns None so the judgment is recorded as unusable instead of failing the query.
         """
         prompt = pairwise_prompt.format(
             query=query,
@@ -122,18 +125,25 @@ class PairwiseJudge(object):
             if result is not None:
                 return result
             print("No valid verdict found in judge reply:", repr(reply[:200]))
-        raise ValueError("Failed to get a valid verdict from the judge!")
+        print(f"No valid verdict after {self.max_parse_attempts} replies; recording this judgment as unusable")
+        return None
 
 
-def judge_query(judge, index, query, criteria, candidate_text, baseline_text, meta):
+def judge_query(judge, index, query, criteria, candidate, baseline, meta):
     """
     Judges one query: every criterion in both orders. Runs inside a worker thread.
+    candidate and baseline are {"text", "finish_reason"} for this query.
     """
+    candidate_text, baseline_text = candidate["text"], baseline["text"]
     record = dict(meta)
     record.update({
         "index": index,
         "candidate_chars": len(candidate_text),
         "baseline_chars": len(baseline_text),
+        # How each response ended at generation ("stop", "length" = hit max_tokens, ...);
+        # None if the responses file does not record it
+        "candidate_finish_reason": candidate["finish_reason"],
+        "baseline_finish_reason": baseline["finish_reason"],
         "judgments": {},
     })
     for criterion in criteria:
@@ -144,6 +154,10 @@ def judge_query(judge, index, query, criteria, candidate_text, baseline_text, me
             else:
                 response_a, response_b = baseline_text, candidate_text
             result = judge.judge(query, criterion, response_a, response_b)
+            if result is None:
+                results.append({"order": order, "verdict": None, "candidate_score": None,
+                                "reason": None, "error": "no_valid_verdict"})
+                continue
             results.append({
                 "order": order,
                 "verdict": result["verdict"],
@@ -156,9 +170,11 @@ def judge_query(judge, index, query, criteria, candidate_text, baseline_text, me
 
 def load_responses(path):
     """
-    Loads a responses file into {index: response text with any thinking trace removed}.
+    Loads a responses file into {index: {"text": response with any thinking trace removed,
+    "finish_reason": as recorded at generation, or None}}.
     """
-    return {r["index"]: strip_thinking(r["response"]) for r in load_jsonl(path)}
+    return {r["index"]: {"text": strip_thinking(r["response"]), "finish_reason": r.get("finish_reason")}
+            for r in load_jsonl(path)}
 
 
 def check_resume_compatible(records, meta, out_file):

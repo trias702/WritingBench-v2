@@ -11,6 +11,18 @@ the query scores against log2(candidate chars / baseline chars), and its value a
 (log ratio 0) is reported x 100, with its own bootstrap interval. LengthSlope is the fitted change
 in score points per doubling of the candidate's length relative to the baseline's.
 
+A judgment with no valid verdict (verdict null: the judge never produced a parseable answer)
+removes its (query, criterion) pair from every calculation, since keeping only the other order
+would let position bias back in. InvalidVerdict% is the share of judge calls affected and
+ExcludedCriteria% the share of (query, criterion) pairs dropped; a query with no usable
+criterion left is dropped too and does not count in Queries.
+
+Truncated% / Empty% / OtherEnd% describe the candidate's responses: the share that hit
+max_tokens (finish_reason "length"), that have no visible text, and that ended for another
+non-normal reason (e.g. "content_filter", "context_window_exceeded"). finish_reason is read from
+the judgment records, or, for judgments made before records carried it, from the candidate's
+responses file in --response_dir.
+
 Win/tie/loss rates are reported at two levels. Crit* counts the (query, criterion) pairs whose
 two-order score is above, at or below 0.5; Resp* counts whole responses, i.e. queries whose
 score (mean over that query's criteria) is above, at or below 0.5.
@@ -65,23 +77,51 @@ def read_requirement_files(requirement_dir):
     return requirement_R, requirement_C
 
 
-def read_judgment_file(path):
+def load_finish_reasons(response_dir, candidate):
+    """
+    {index: finish_reason} from <response_dir>/<candidate>.jsonl, or {} if there is no such file.
+    """
+    path = os.path.join(response_dir, f"{candidate}.jsonl")
+    if not os.path.isfile(path):
+        return {}
+    return {r["index"]: r.get("finish_reason") for r in load_jsonl(path)}
+
+
+def read_judgment_file(path, response_dir):
     """
     Reduces one judgments file to per-query and per-criterion scores plus judge diagnostics.
     """
     records = load_jsonl(path)
     query_scores, criterion_scores, log_length_ratios = {}, {}, {}
     combined, cand_first, base_first, consistent = [], [], [], []
+    n_calls = n_invalid_calls = n_pairs = n_excluded_pairs = 0
+    fallback_finish = None
+    finish_reasons = []
     for record in records:
+        if "candidate_finish_reason" in record:
+            finish_reasons.append(record["candidate_finish_reason"])
+        else:
+            if fallback_finish is None:
+                fallback_finish = load_finish_reasons(response_dir, record.get("candidate"))
+            finish_reasons.append(fallback_finish.get(record["index"]))
         per_criterion = {}
         for name, judgments in record["judgments"].items():
-            scores = [j["candidate_score"] for j in judgments]
+            scores = [j.get("candidate_score") for j in judgments]
+            n_calls += len(scores)
+            n_pairs += 1
+            if any(s is None for s in scores):
+                # No valid verdict in at least one order: drop the pair (see module docstring)
+                n_invalid_calls += sum(s is None for s in scores)
+                n_excluded_pairs += 1
+                continue
             per_criterion[name] = sum(scores) / len(scores)
             combined.append(per_criterion[name])
             for j in judgments:
                 (cand_first if j["order"] == CANDIDATE_FIRST else base_first).append(j["candidate_score"])
             # Consistent = both orders point the same way (both wins, both ties or both losses)
             consistent.append(len({np.sign(s - 0.5) for s in scores}) == 1)
+        if not per_criterion:
+            continue  # no usable criterion left: the query is dropped
         criterion_scores[record["index"]] = per_criterion
         query_scores[record["index"]] = sum(per_criterion.values()) / len(per_criterion)
         # The length ratio is undefined when either response is empty; such queries are left
@@ -106,6 +146,14 @@ def read_judgment_file(path):
         # A judge that favours whatever is shown first inflates candidate_first scores and deflates
         # baseline_first ones by the same amount; half the gap is that shift, in score points
         "position_bias": (np.mean(cand_first) - np.mean(base_first)) / 2,
+        "invalid_verdict": n_invalid_calls / n_calls if n_calls else 0.0,
+        "excluded_criteria": n_excluded_pairs / n_pairs if n_pairs else 0.0,
+        # None when no finish_reason is known for any response
+        "truncated": (float(np.mean([f == "length" for f in finish_reasons]))
+                      if any(f is not None for f in finish_reasons) else None),
+        "other_end": (float(np.mean([f not in (None, "stop", "length") for f in finish_reasons]))
+                      if any(f is not None for f in finish_reasons) else None),
+        "empty": float(np.mean([r["candidate_chars"] == 0 for r in records])),
         "candidate_chars": float(np.median([r["candidate_chars"] for r in records])),
         "baseline_chars": float(np.median([r["baseline_chars"] for r in records])),
     }
@@ -164,7 +212,7 @@ def single_value(records, key, path):
     return ", ".join(values)
 
 
-def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir, n_bootstrap, seed):
+def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir, n_bootstrap, seed, response_dir):
     requirement_R, requirement_C = read_requirement_files(requirement_dir)
     domains = {r["index"]: (r.get("domain1"), r.get("domain2")) for r in load_jsonl(benchmark_file)}
     n_benchmark = len(domains)
@@ -176,7 +224,7 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
     rows = []
     domain2_names = defaultdict(set)
     for path in files:
-        data = read_judgment_file(path)
+        data = read_judgment_file(path, response_dir)
         records = data["records"]
         if not records:
             print(f"Skipping empty file {path}")
@@ -204,6 +252,11 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
             "CritWin%": 100 * data["crit_win"],
             "CritTie%": 100 * data["crit_tie"],
             "CritLoss%": 100 * data["crit_loss"],
+            "Truncated%": None if data["truncated"] is None else 100 * data["truncated"],
+            "Empty%": 100 * data["empty"],
+            "OtherEnd%": None if data["other_end"] is None else 100 * data["other_end"],
+            "InvalidVerdict%": 100 * data["invalid_verdict"],
+            "ExcludedCriteria%": 100 * data["excluded_criteria"],
             "Consistency%": 100 * data["consistency"],
             "PositionBias": 100 * data["position_bias"],
             "CandidateMedianChars": data["candidate_chars"],
@@ -255,7 +308,8 @@ def aggregate_scores(judgment_dir, benchmark_file, output_excel, requirement_dir
     df.to_excel(output_excel, index=False)
 
     summary_cols = ["Model", "Score", "CI_low", "CI_high", "LengthAdjusted", "LA_CI_low", "LA_CI_high", "LengthSlope", "Queries",
-                    "RespWin%", "RespTie%", "RespLoss%", "CritWin%", "CritTie%", "CritLoss%", "Consistency%", "PositionBias"]
+                    "RespWin%", "RespTie%", "RespLoss%", "CritWin%", "CritTie%", "CritLoss%",
+                    "Truncated%", "Empty%", "OtherEnd%", "InvalidVerdict%", "ExcludedCriteria%", "Consistency%", "PositionBias"]
     print(f"Baseline: {', '.join(sorted(baselines))}  |  Judge: {', '.join(sorted(judges))}")
     print(df[summary_cols].to_string(index=False, float_format=lambda x: f"{x:.1f}"))
     print(f"Wrote {output_excel}")
@@ -267,8 +321,9 @@ if __name__ == "__main__":
     parser.add_argument("--benchmark_file", type=str, default="./benchmark_query/benchmark_all.jsonl", help="Full benchmark file (for domain labels).")
     parser.add_argument("--requirement_dir", type=str, default="./benchmark_query/requirement", help="Directory with the style/format/length subsets.")
     parser.add_argument("--output_excel", type=str, default="./scores.xlsx", help="Path of the Excel file to write.")
+    parser.add_argument("--response_dir", type=str, default="./responses", help="Responses files, read for finish_reason when the judgment records do not carry it.")
     parser.add_argument("--n_bootstrap", type=int, default=2000, help="Bootstrap resamples for the 95%% interval.")
     parser.add_argument("--seed", type=int, default=0, help="Random seed for the bootstrap.")
     args = parser.parse_args()
 
-    aggregate_scores(args.judgment_dir, args.benchmark_file, args.output_excel, args.requirement_dir, args.n_bootstrap, args.seed)
+    aggregate_scores(args.judgment_dir, args.benchmark_file, args.output_excel, args.requirement_dir, args.n_bootstrap, args.seed, args.response_dir)
